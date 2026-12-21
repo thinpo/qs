@@ -195,15 +195,26 @@ body {
   cursor: pointer;
 }
 .tree { overflow: auto; flex: 1; padding: 0 6px 8px; }
-.tree-root { padding: 4px 8px; font-weight: 600; }
-.folder { color: var(--muted); padding: 6px 8px 2px; text-transform: none; }
+.tree-root { padding-top: 4px; padding-bottom: 4px; padding-left: 8px; padding-right: 8px; font-weight: 600; }
+/* The tree sets the left inset per depth inline, so this rule must not use
+   the padding shorthand: it would reset the left value. */
+.folder {
+  color: var(--muted);
+  text-transform: none;
+  padding-top: 6px;
+  padding-bottom: 2px;
+  padding-right: 8px;
+}
+
 .file, .hit, .issue {
   width: 100%;
   text-align: left;
   border: 0;
   background: transparent;
   color: var(--text);
-  padding: 4px 8px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+  padding-right: 8px;
   border-radius: 4px;
   cursor: pointer;
   display: flex;
@@ -420,3 +431,110 @@ body {
   font-size: 11px;
 }
 .status span:first-child { color: var(--text); }
+
+.gen-section { display: flex; flex-direction: column; gap: 5px; }
+.gen-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--muted);
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.gen-head .muted { text-transform: none; letter-spacing: 0; }
+.gen-desc { font-size: 10px; line-height: 1.5; }
+.gen-summary { color: #c7c7cc; font-size: 11px; line-height: 1.5; }
+.gen-actions { display: flex; gap: 6px; }
+.gen-actions .panel-run { flex: 1; }
+.gen-actions .ghost {
+  border: 1px solid #48484a;
+  background: transparent;
+  color: var(--text);
+  border-radius: 5px;
+  padding: 0 10px;
+  cursor: pointer;
+  font-size: 11px;
+}
+
+.chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.chip {
+  border: 1px solid #3a3a3c;
+  background: #242426;
+  color: #d7d7dc;
+  border-radius: 10px;
+  padding: 2px 8px;
+  font-size: 10px;
+  cursor: pointer;
+  font-family: "SF Mono", Menlo, monospace;
+}
+.chip:hover { border-color: #64d2ff; }
+.chip.on { background: #0a84ff33; border-color: #0a84ff; color: #fff; }
+.chip.on.group { background: #30d15826; border-color: #30d158; }
+
+.agg-row { display: flex; gap: 4px; align-items: center; }
+.agg-row select, .agg-row input {
+  min-width: 0;
+  flex: 1;
+  background: #1c1c1e;
+  border: 1px solid #3a3a3c;
+  color: var(--text);
+  border-radius: 4px;
+  padding: 3px 4px;
+  font-size: 10px;
+  font-family: "SF Mono", Menlo, monospace;
+  height: 22px;
+}
+.agg-row .agg-alias { flex: 0 0 58px; }
+.mini {
+  border: 1px solid #3a3a3c;
+  background: #2c2c2e;
+  color: var(--muted);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 10px;
+  cursor: pointer;
+  flex: none;
+}
+.mini:hover { color: var(--text); border-color: #64d2ff; }
+.muted { color: var(--muted); font-size: 10px; }
+
+.root { margin-bottom: 6px; }
+.tree-root {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 8px;
+  font-weight: 600;
+  color: #e8e8ed;
+}
+.root-x {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 1;
+  padding: 0 2px;
+}
+.root-x:hover { color: var(--err); }
+.dirty { color: #ffd60a; margin-left: auto; font-size: 10px; }
+
+.classpath-actions { padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+.classpath-actions .restore { margin: 0; padding: 7px; }
+.cp-hint { color: var(--muted); font-size: 10px; line-height: 1.5; }
+
+.jump-dirty { color: #ffd60a; font-size: 10px; margin-left: 4px; }
+.jump-save {
+  margin-left: auto;
+  border: 1px solid #3a3a3c;
+  background: #2c2c2e;
+  color: var(--text);
+  border-radius: 4px;
+  padding: 1px 8px;
+  font-size: 10px;
+  cursor: pointer;
+}
+.jump-save:hover { border-color: #64d2ff; }
+.jump-save:disabled { opacity: 0.5; cursor: default; }

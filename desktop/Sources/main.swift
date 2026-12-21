@@ -44,11 +44,15 @@ final class WindowDrag {
     }
 }
 
-/// Receives `{action: "drag" | "zoom"}` from the page.
+/// Receives messages from the page: window actions, and the file access the
+/// classpath needs (pick a folder, list its scripts, read and write files).
 final class PageBridge: NSObject, WKScriptMessageHandler {
     static let name = "qstudio"
     var onDrag: (() -> Void)?
     var onZoom: (() -> Void)?
+    weak var webView: WKWebView?
+
+    private let scriptExts: Set<String> = ["q", "k", "md", "txt", "sql", "d"]
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let body = message.body as? [String: Any],
@@ -56,7 +60,81 @@ final class PageBridge: NSObject, WKScriptMessageHandler {
         switch action {
         case "drag": onDrag?()
         case "zoom": onZoom?()
+        case "pickFolder": pickFolder()
+        case "listScripts": listScripts(body["root"] as? String ?? "")
+        case "readFile": readFile(body["path"] as? String ?? "")
+        case "writeFile":
+            writeFile(body["path"] as? String ?? "", body["content"] as? String ?? "")
         default: break
+        }
+    }
+
+    private func reply(_ event: String, _ payload: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else { return }
+        let js = "window.dispatchEvent(new CustomEvent(\"\(event)\", { detail: \(json) }));"
+        DispatchQueue.main.async { [weak self] in
+            self?.webView?.evaluateJavaScript(js)
+        }
+    }
+
+    private func pickFolder() {
+        DispatchQueue.main.async { [weak self] in
+            let panel = NSOpenPanel()
+            panel.canChooseDirectories = true
+            panel.canChooseFiles = false
+            panel.allowsMultipleSelection = false
+            panel.prompt = "Add to Classpath"
+            panel.message = "Choose a folder of q scripts to add to the classpath"
+            let result = panel.runModal()
+            guard result == .OK, let url = panel.url else {
+                self?.reply("qstudio:folder", ["path": NSNull()])
+                return
+            }
+            self?.reply("qstudio:folder", ["path": url.path])
+        }
+    }
+
+    private func listScripts(_ root: String) {
+        guard !root.isEmpty else {
+            reply("qstudio:scripts", ["root": root, "error": "no folder given"])
+            return
+        }
+        let url = URL(fileURLWithPath: root)
+        var paths: [String] = []
+        let keys: [URLResourceKey] = [.isRegularFileKey]
+        if let walker = FileManager.default.enumerator(at: url, includingPropertiesForKeys: keys,
+                                                       options: [.skipsHiddenFiles, .skipsPackageDescendants]) {
+            for case let file as URL in walker {
+                if file.lastPathComponent == "node_modules" { continue }
+                if scriptExts.contains(file.pathExtension.lowercased()) {
+                    paths.append(file.path)
+                }
+            }
+        }
+        paths.sort()
+        reply("qstudio:scripts", ["root": root, "paths": paths])
+    }
+
+    private func readFile(_ path: String) {
+        guard !path.isEmpty else {
+            reply("qstudio:file", ["path": path, "error": "no path"])
+            return
+        }
+        do {
+            let text = try String(contentsOfFile: path, encoding: .utf8)
+            reply("qstudio:file", ["path": path, "content": text])
+        } catch {
+            reply("qstudio:file", ["path": path, "error": error.localizedDescription])
+        }
+    }
+
+    private func writeFile(_ path: String, _ content: String) {
+        do {
+            try content.write(toFile: path, atomically: true, encoding: .utf8)
+            reply("qstudio:written", ["path": path])
+        } catch {
+            reply("qstudio:written", ["path": path, "error": error.localizedDescription])
         }
     }
 
@@ -185,6 +263,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             window.setFrame(window.constrainFrameRect(window.frame, to: screen), display: false)
         }
         self.window = window
+
+        bridge.webView = webView
 
         let drag = WindowDrag(window: window)
         self.drag = drag

@@ -18,10 +18,32 @@ npm run dev
 
 ## Use
 
+q Studio does not ship a sample project. You add **classpath roots**: folders of q scripts the
+navigator then shows and the editor opens, the way a Java project puts source roots on its
+classpath.
+
+- Click **Add folder…** in the navigator and choose a folder
+- Every `.q`, `.k`, `.md`, `.txt`, `.sql` and `.d` file under it appears in the tree, nested by folder
+- Edits are marked unsaved until you click **Save**, which writes the file back to disk
+- **×** next to a root removes it from the classpath (the files stay on disk)
+- **+** creates a scratch script that lives only in the IDE
+
+In the macOS app the folder picker and file reads/writes go through a native bridge, so the IDE
+works on real files anywhere on disk. In a browser it uses the File System Access API where the
+browser has it, and falls back to read-only in-memory copies elsewhere.
+
 - **⌘R** runs the current file
 - **⌘↩** runs the selection, or the current line
-- The **q)** prompt evaluates expressions in the process
 - Every statement in a script reports its own result, not just the last one
+
+## Syntax help and code generation
+
+- **Hover** any q primitive or query keyword for its signature, a description and an example
+- **Autocomplete** suggests primitives and keywords as you type
+- **Signature help** shows the argument list when you type inside `[ ]`
+- The **Build** tab generates a query from a form: pick a table, columns, group-by, aggregates,
+  filters, and sort or limit, then **Insert into editor**. Column lists come from `meta` in the live
+  process, so the form offers the real columns of the table you picked.
 
 ## Connecting pv
 

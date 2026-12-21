@@ -4,28 +4,32 @@ import type { editor } from "monaco-editor";
 import { formatQ, typeName } from "./q/format";
 import { QSession } from "./q/session";
 import { LiveSession } from "./q/live";
-import { health, bridgeUrl, setBridgeUrl } from "./q/bridge";
+import { evalExpr, health, bridgeUrl, setBridgeUrl } from "./q/bridge";
 import { DatalogPanel, GraphPanel, StreamPanel } from "./ide/panels";
+import { GeneratorPanel } from "./ide/generator";
+import { SAMPLE_COLUMNS, parseMeta, type ColumnInfo } from "./ide/generate";
 import type { QVal } from "./q/types";
 import {
-  SAMPLE_PROJECT,
-  fileName,
+  baseName,
   languageFor,
-  loadProject,
-  saveProject,
-  type ProjectFile,
-} from "./ide/project";
+  folderOf as folderOfRel,
+  loadLoose,
+  byPath,
+  loadRoots,
+  saveLoose,
+  saveRoots,
+  splitKey,
+  type ClasspathRoot,
+  type ScriptFile,
+} from "./ide/classpath";
+import { hasFolderAccess, hasNativeBridge, openFolder, writeFile } from "./ide/fs";
 import { registerQLanguage } from "./ide/qLanguage";
 import "./App.css";
 
 type Nav = "project" | "search" | "issues" | "help";
 type DebugTab = "console" | "results" | "issues";
-type InspTab = "file" | "workspace" | "graph" | "datalog" | "stream";
+type InspTab = "file" | "workspace" | "generate" | "graph" | "datalog" | "stream";
 
-function folderOf(path: string): string {
-  const i = path.lastIndexOf("/");
-  return i < 0 ? "" : path.slice(0, i);
-}
 
 function ResultView({ value }: { value: QVal | null }) {
   if (!value) return <div className="empty">Run a query to see a result.</div>;
@@ -62,13 +66,85 @@ function ResultView({ value }: { value: QVal | null }) {
   return <pre className="plain-result">{formatQ(value)}</pre>;
 }
 
+type TreeDir = {
+  name: string;
+  path: string;
+  dirs: TreeDir[];
+  files: ScriptFile[];
+};
+
+/** Build a nested folder tree for one classpath root. */
+function buildTree(list: ScriptFile[]): TreeDir {
+  const root: TreeDir = { name: "", path: "", dirs: [], files: [] };
+  for (const f of list) {
+    const parts = folderOfRel(f.relPath).split("/").filter(Boolean);
+    let node = root;
+    for (const part of parts) {
+      let next = node.dirs.find((d) => d.name === part);
+      if (!next) {
+        next = { name: part, path: node.path ? node.path + "/" + part : part, dirs: [], files: [] };
+        node.dirs.push(next);
+      }
+      node = next;
+    }
+    node.files.push(f);
+  }
+  const sortDir = (d: TreeDir) => {
+    d.dirs.sort((a, b) => byPath(a.name, b.name));
+    d.files.sort((a, b) => byPath(baseName(a.relPath), baseName(b.relPath)));
+    d.dirs.forEach(sortDir);
+  };
+  sortDir(root);
+  return root;
+}
+
+/** Render a folder tree, open by default so the whole classpath is visible. */
+function TreeView({
+  dir,
+  active,
+  onOpen,
+  depth,
+}: {
+  dir: TreeDir;
+  active: string;
+  onOpen: (key: string) => void;
+  depth: number;
+}) {
+  return (
+    <>
+      {dir.dirs.map((child) => (
+        <div key={child.path} className="tree-dir">
+          <div className="folder" style={{ paddingLeft: 28 + depth * 14 }}>
+            {child.name}
+          </div>
+          <TreeView dir={child} active={active} onOpen={onOpen} depth={depth + 1} />
+        </div>
+      ))}
+      {dir.files.map((f) => (
+        <button
+          key={f.key}
+          className={f.key === active ? "file on" : "file"}
+          style={{ paddingLeft: 28 + depth * 14 }}
+          onClick={() => onOpen(f.key)}
+        >
+          <span className="ficon">{f.relPath.endsWith(".q") ? "q" : "·"}</span>
+          {baseName(f.relPath)}
+          {f.dirty && <span className="dirty">•</span>}
+        </button>
+      ))}
+    </>
+  );
+}
+
 export default function App() {
   const [session] = useState(() => new QSession());
   const [live] = useState(() => new LiveSession());
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null);
-  const [files, setFiles] = useState<ProjectFile[]>(() => loadProject());
-  const [active, setActive] = useState("queries/session.q");
-  const [openTabs, setOpenTabs] = useState<string[]>(["queries/session.q", "analytics/vwap.q"]);
+  const [roots, setRoots] = useState<ClasspathRoot[]>(() => loadRoots());
+  const [files, setFiles] = useState<ScriptFile[]>(() => loadLoose());
+  const [active, setActive] = useState("");
+  const [openTabs, setOpenTabs] = useState<string[]>([]);
+  const [loadingRoot, setLoadingRoot] = useState<string | null>(null);
   const [nav, setNav] = useState<Nav>("project");
   const [showNav, setShowNav] = useState(true);
   const [showInsp, setShowInsp] = useState(true);
@@ -94,10 +170,14 @@ export default function App() {
   const [urlDraft, setUrlDraft] = useState(() => bridgeUrl());
   const consoleEnd = useRef<HTMLDivElement>(null);
 
-  const file = files.find((f) => f.path === active) ?? files[0];
+  const file = files.find((f) => f.key === active) ?? files[0];
 
   useEffect(() => {
-    saveProject(files);
+    saveRoots(roots);
+  }, [roots]);
+
+  useEffect(() => {
+    saveLoose(files);
   }, [files]);
 
   useEffect(() => {
@@ -125,16 +205,30 @@ export default function App() {
 
   const tree = useMemo(() => {
     const q = filter.trim().toLowerCase();
-    const visible = files.filter((f) => !q || f.path.toLowerCase().includes(q));
-    const groups = new Map<string, ProjectFile[]>();
+    const visible = files.filter((f) => !q || f.relPath.toLowerCase().includes(q));
+    const byRoot = new Map<string, ScriptFile[]>();
     for (const f of visible) {
-      const folder = folderOf(f.path) || ".";
-      const list = groups.get(folder) ?? [];
+      const list = byRoot.get(f.rootId) ?? [];
       list.push(f);
-      groups.set(folder, list);
+      byRoot.set(f.rootId, list);
     }
-    return [...groups.entries()].sort((a, b) => a[0].localeCompare(b[0]));
-  }, [files, filter]);
+    const order: { id: string; label: string; tree: TreeDir }[] = [];
+    for (const root of roots) {
+      const list = byRoot.get(root.id);
+      if (!list) continue;
+      order.push({ id: root.id, label: root.label, tree: buildTree(list) });
+      byRoot.delete(root.id);
+    }
+    const scratch = byRoot.get("scratch");
+    if (scratch) {
+      order.push({ id: "scratch", label: "Scratch", tree: buildTree(scratch) });
+      byRoot.delete("scratch");
+    }
+    for (const [id, list] of byRoot) {
+      order.push({ id, label: id, tree: buildTree(list) });
+    }
+    return order;
+  }, [files, filter, roots]);
 
   const hits = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -142,7 +236,7 @@ export default function App() {
     const out: { path: string; line: number; text: string }[] = [];
     for (const f of files) {
       f.content.split("\n").forEach((text, i) => {
-        if (text.toLowerCase().includes(q)) out.push({ path: f.path, line: i + 1, text });
+        if (text.toLowerCase().includes(q)) out.push({ path: f.relPath, line: i + 1, text });
       });
     }
     return out.slice(0, 80);
@@ -162,13 +256,43 @@ export default function App() {
     setLiveVars([...live.vars]);
   }
 
-  function openFile(path: string) {
-    setActive(path);
-    setOpenTabs((tabs) => (tabs.includes(path) ? tabs : [...tabs, path]));
+  function openFile(key: string) {
+    setActive(key);
+    setOpenTabs((tabs) => (tabs.includes(key) ? tabs : [...tabs, key]));
   }
 
   function updateActive(content: string) {
-    setFiles((prev) => prev.map((f) => (f.path === active ? { ...f, content } : f)));
+    setFiles((prev) =>
+      prev.map((f) => (f.key === active ? { ...f, content, dirty: content !== (f.saved ?? "") } : f)),
+    );
+  }
+
+  /** Put generated code at the cursor, or replace the selection. */
+  function insertCode(code: string) {
+    const ed = editorRef.current;
+    if (!ed) return;
+    const sel = ed.getSelection();
+    const pos = ed.getPosition();
+    if (!sel || !pos) return;
+    const model = ed.getModel();
+    const range = sel.isEmpty()
+      ? { startLineNumber: pos.lineNumber, startColumn: pos.column, endLineNumber: pos.lineNumber, endColumn: pos.column }
+      : sel;
+    ed.executeEdits("generator", [{ range, text: code, forceMoveMarkers: true }]);
+    ed.focus();
+    if (model) {
+      const last = model.getLineCount();
+      ed.revealLine(last);
+    }
+    setStatus("Inserted generated code");
+  }
+
+  async function loadColumns(table: string): Promise<ColumnInfo[]> {
+    if (!connected) return SAMPLE_COLUMNS[table] ?? [];
+    const reply = await evalExpr("meta " + table);
+    if (!reply.ok) return SAMPLE_COLUMNS[table] ?? [];
+    const cols = parseMeta(reply.text);
+    return cols.length ? cols : SAMPLE_COLUMNS[table] ?? [];
   }
 
   function runSource(label: string, src: string) {
@@ -205,7 +329,7 @@ export default function App() {
 
   function runActive() {
     if (!file) return;
-    runSource(file.path, file.content);
+    runSource(file.relPath, file.content);
   }
 
   function runSelection() {
@@ -215,10 +339,10 @@ export default function App() {
     const model = ed.getModel();
     if (!sel || !model || sel.isEmpty()) {
       const line = ed.getPosition()?.lineNumber ?? 1;
-      runSource(`${file.path}:${line}`, model?.getLineContent(line) ?? "");
+      runSource(`${file.relPath}:${line}`, model?.getLineContent(line) ?? "");
       return;
     }
-    runSource(`${file.path} selection`, model.getValueInRange(sel));
+    runSource(`${file.relPath} selection`, model.getValueInRange(sel));
   }
 
   async function submitConsole() {
@@ -268,16 +392,66 @@ export default function App() {
   }
 
   function newFile() {
-    const name = `queries/untitled${files.length}.q`;
-    setFiles((prev) => [...prev, { path: name, content: "/ new script\n" }]);
-    openFile(name);
+    const key = `scratch::untitled${files.length}.q`;
+    const content = "/ new script\n";
+    setFiles((prev) => [
+      ...prev,
+      { key, relPath: `untitled${files.length}.q`, rootId: "scratch", content, saved: content },
+    ]);
+    openFile(key);
   }
 
-  function restoreSample() {
-    setFiles(SAMPLE_PROJECT.map((f) => ({ ...f })));
-    setActive("queries/session.q");
-    setOpenTabs(["queries/session.q"]);
-    setStatus("Sample project restored");
+  /** Add a folder of q scripts to the classpath. */
+  async function addRoot() {
+    setStatus("Choosing a folder…");
+    try {
+      const picked = await openFolder();
+      if (!picked) {
+        setStatus(
+          hasNativeBridge() || hasFolderAccess()
+            ? "No folder chosen"
+            : "This browser cannot open folders; use the macOS app",
+        );
+        return;
+      }
+      setRoots((prev) => (prev.some((r) => r.id === picked.root.id) ? prev : [...prev, picked.root]));
+      setFiles((prev) => {
+        const known = new Set(prev.map((f) => f.key));
+        return [...prev, ...picked.files.filter((f) => !known.has(f.key))];
+      });
+      if (picked.files.length) openFile(picked.files[0].key);
+      setStatus(`Added ${picked.root.label} · ${picked.files.length} script${picked.files.length === 1 ? "" : "s"}`);
+    } catch (err) {
+      setStatus("Could not open that folder: " + (err instanceof Error ? err.message : String(err)));
+    }
+  }
+
+  function removeRoot(id: string) {
+    setRoots((prev) => prev.filter((r) => r.id !== id));
+    setFiles((prev) => prev.filter((f) => f.rootId !== id));
+    setOpenTabs((prev) => prev.filter((k) => splitKey(k).rootId !== id));
+    if (splitKey(active).rootId === id) setActive("");
+    setStatus("Removed from classpath");
+  }
+
+  /** Write the buffer back to the folder it came from. */
+  async function saveActive() {
+    if (!file) return;
+    const root = roots.find((r) => r.id === file.rootId);
+    if (!root) {
+      setStatus("Scratch files stay in the IDE until you add a folder");
+      return;
+    }
+    try {
+      setLoadingRoot(file.key);
+      await writeFile(root, file, file.content);
+      setFiles((prev) => prev.map((f) => (f.key === file.key ? { ...f, saved: f.content, dirty: false } : f)));
+      setStatus(`Saved ${baseName(file.relPath)}`);
+    } catch (err) {
+      setStatus("Save failed: " + (err instanceof Error ? err.message : String(err)));
+    } finally {
+      setLoadingRoot(null);
+    }
   }
 
   useEffect(() => {
@@ -398,30 +572,47 @@ export default function App() {
             {nav === "project" && (
               <>
                 <div className="nav-tools">
-                  <input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filter" />
-                  <button onClick={newFile}>+</button>
+                  <input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filter scripts" />
+                  <button onClick={newFile} title="New scratch script">
+                    +
+                  </button>
                 </div>
                 <div className="tree">
-                  <div className="tree-root">feed-analytics</div>
-                  {tree.map(([folder, items]) => (
-                    <div key={folder}>
-                      {folder !== "." && <div className="folder">{folder}</div>}
-                      {items.map((f) => (
-                        <button
-                          key={f.path}
-                          className={f.path === active ? "file on" : "file"}
-                          onClick={() => openFile(f.path)}
-                        >
-                          <span className="ficon">{f.path.endsWith(".q") ? "q" : "·"}</span>
-                          {fileName(f.path)}
-                        </button>
-                      ))}
+                  {tree.length === 0 && (
+                    <div className="empty">
+                      No scripts yet. Add a folder of q files to the classpath.
+                    </div>
+                  )}
+                  {tree.map((root) => (
+                    <div key={root.id} className="root">
+                      <div className="tree-root">
+                        <span>{root.label}</span>
+                        {root.id !== "scratch" && (
+                          <button
+                            className="root-x"
+                            title="Remove from classpath"
+                            onClick={() => removeRoot(root.id)}
+                          >
+                            ×
+                          </button>
+                        )}
+                      </div>
+                      <TreeView dir={root.tree} active={active} onOpen={openFile} depth={0} />
                     </div>
                   ))}
                 </div>
-                <button className="restore" onClick={restoreSample}>
-                  Restore sample project
-                </button>
+                <div className="classpath-actions">
+                  <button className="restore" onClick={() => void addRoot()}>
+                    Add folder…
+                  </button>
+                  <div className="cp-hint">
+                    {roots.length
+                      ? `${roots.length} folder${roots.length === 1 ? "" : "s"} on the classpath`
+                      : hasNativeBridge() || hasFolderAccess()
+                        ? "Add a folder of q scripts, like a Java source root"
+                        : "Folder access needs the macOS app"}
+                  </div>
+                </div>
               </>
             )}
             {nav === "search" && (
@@ -468,17 +659,17 @@ export default function App() {
 
         <main className="center">
           <div className="tabs">
-            {openTabs.map((path) => (
-              <button key={path} className={path === active ? "tab on" : "tab"} onClick={() => setActive(path)}>
-                {fileName(path)}
+            {openTabs.map((tabKey) => (
+              <button key={tabKey} className={tabKey === active ? "tab on" : "tab"} onClick={() => setActive(tabKey)}>
+                {baseName(splitKey(tabKey).relPath)}
                 <span
                   className="tab-x"
                   onClick={(e) => {
                     e.stopPropagation();
                     setOpenTabs((tabs) => {
-                      const next = tabs.filter((t) => t !== path);
-                      if (active === path) setActive(next[next.length - 1] ?? files[0]?.path ?? "");
-                      return next.length ? next : [path];
+                      const next = tabs.filter((t) => t !== tabKey);
+                      if (active === tabKey) setActive(next[next.length - 1] ?? files[0]?.key ?? "");
+                      return next;
                     });
                   }}
                 >
@@ -488,17 +679,23 @@ export default function App() {
             ))}
           </div>
           <div className="jump">
-            <span>feed-analytics</span>
+            <span>{file ? roots.find((r) => r.id === file.rootId)?.label ?? "Scratch" : "no file"}</span>
             <span className="chev">›</span>
-            <span>{file ? folderOf(file.path) || "project" : ""}</span>
+            <span>{file ? folderOfRel(file.relPath) || "." : ""}</span>
             <span className="chev">›</span>
-            <span>{file ? fileName(file.path) : ""}</span>
+            <span>{file ? baseName(file.relPath) : ""}</span>
+            {file?.dirty && <span className="jump-dirty">unsaved</span>}
+            {file && file.rootId !== "scratch" && file.dirty && (
+              <button className="jump-save" onClick={() => void saveActive()} disabled={loadingRoot === file.key}>
+                {loadingRoot === file.key ? "Saving…" : "Save"}
+              </button>
+            )}
           </div>
           <div className="editor">
             {file && (
               <Editor
-                path={file.path}
-                language={languageFor(file.path)}
+                path={file.key}
+                language={languageFor(file.relPath)}
                 theme="q-xcode"
                 value={file.content}
                 onChange={(v) => updateActive(v ?? "")}
@@ -621,6 +818,7 @@ export default function App() {
                 [
                   ["file", "File"],
                   ["workspace", "Vars"],
+                  ["generate", "Build"],
                   ["graph", "Graph"],
                   ["datalog", "Datalog"],
                   ["stream", "Stream"],
@@ -634,11 +832,15 @@ export default function App() {
             {inspTab === "file" && file && (
               <div className="insp-body">
                 <label>Name</label>
-                <div>{fileName(file.path)}</div>
+                <div>{baseName(file.relPath)}</div>
+                <label>Classpath</label>
+                <div>{roots.find((r) => r.id === file.rootId)?.path ?? "scratch"}</div>
                 <label>Path</label>
-                <div>{file.path}</div>
+                <div>{file.relPath}</div>
                 <label>Type</label>
-                <div>{file.path.endsWith(".q") ? "q script" : "text"}</div>
+                <div>{file.relPath.endsWith(".q") ? "q script" : "text"}</div>
+                <label>State</label>
+                <div>{file.dirty ? "unsaved changes" : "saved"}</div>
                 <label>Lines</label>
                 <div>{file.content.split("\n").length}</div>
               </div>
@@ -689,17 +891,24 @@ export default function App() {
               ) : (
                 <div className="empty">Connect a pv process to run streaming engines.</div>
               ))}
+            {inspTab === "generate" && (
+              <GeneratorPanel
+                tables={liveVars.filter((v) => v.type === "98").map((v) => v.name)}
+                loadColumns={loadColumns}
+                onInsert={insertCode}
+              />
+            )}
           </aside>
         )}
       </div>
 
       <footer className="status">
-        <span>{file?.path ?? ""}</span>
+        <span>{file?.relPath ?? ""}</span>
         <span>
-          Ln {cursor.line}, Col {cursor.col}
+          {file ? `Ln ${cursor.line}, Col ${cursor.col}` : "No file open"}
         </span>
         <span>{connected ? "pv live" : "q subset"}</span>
-        <span>{connected ? `bridge ${bridgeUrl()}` : "sample feed"}</span>
+        <span>{connected ? `bridge ${bridgeUrl()}` : "built-in runtime"}</span>
       </footer>
     </div>
   );
