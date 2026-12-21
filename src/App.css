@@ -23,9 +23,8 @@ body {
 
 .ide {
   height: 100%;
-  display: grid;
-  grid-template-rows: 52px 1fr 22px;
-  grid-template-columns: minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
   background: var(--bg);
   overflow: hidden;
 }
@@ -35,6 +34,8 @@ body {
   align-items: center;
   gap: 8px;
   padding: 0 12px;
+  height: 52px;
+  flex: none;
   background: linear-gradient(#3a3a3c, #2c2c2e);
   border-bottom: 1px solid #111;
 }
@@ -117,6 +118,7 @@ body {
   align-items: center;
   gap: 8px;
   padding: 7px 12px;
+  flex: none;
   background: #2a2a2c;
   border-bottom: 1px solid var(--line);
   font-size: 11px;
@@ -149,9 +151,11 @@ body {
   min-height: 0;
   min-width: 0;
   overflow: hidden;
+  flex: 1;
 }
 .nav, .insp {
   width: 250px;
+  flex: none;
   background: var(--nav);
   border-right: 1px solid var(--line);
   display: flex;
@@ -408,6 +412,8 @@ body {
   gap: 16px;
   align-items: center;
   padding: 0 10px;
+  height: 22px;
+  flex: none;
   background: #2c2c2e;
   border-top: 1px solid #111;
   color: var(--muted);
