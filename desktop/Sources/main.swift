@@ -1,11 +1,120 @@
 import AppKit
 import WebKit
 
+/// Lets the page start a native window drag.
+///
+/// The window uses a full-size content view so the traffic lights sit in the
+/// toolbar, which means the web view covers the titlebar and AppKit never sees
+/// a drag there. The page reports a mouse-down on toolbar background and this
+/// moves the window from the current event.
+final class WindowDrag {
+    private weak var window: NSWindow?
+    private var monitor: Any?
+
+    init(window: NSWindow) {
+        self.window = window
+    }
+
+    /// Follow the mouse until release and move the window by the same delta.
+    /// The page posts on mouse-down, so the button is still held here and the
+    /// window tracks the pointer from this point on.
+    func begin() {
+        guard let window, monitor == nil else { return }
+        let startMouse = NSEvent.mouseLocation
+        let startOrigin = window.frame.origin
+
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDragged, .leftMouseUp]) { [weak self] event in
+            guard let self, let window = self.window else { return event }
+            if event.type == .leftMouseDragged {
+                let now = NSEvent.mouseLocation
+                window.setFrameOrigin(NSPoint(x: startOrigin.x + (now.x - startMouse.x),
+                                              y: startOrigin.y + (now.y - startMouse.y)))
+                return nil
+            }
+            self.end()
+            return event
+        }
+    }
+
+    func end() {
+        if let monitor {
+            NSEvent.removeMonitor(monitor)
+            self.monitor = nil
+        }
+    }
+}
+
+/// Receives `{action: "drag" | "zoom"}` from the page.
+final class PageBridge: NSObject, WKScriptMessageHandler {
+    static let name = "qstudio"
+    var onDrag: (() -> Void)?
+    var onZoom: (() -> Void)?
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let body = message.body as? [String: Any],
+              let action = body["action"] as? String else { return }
+        switch action {
+        case "drag": onDrag?()
+        case "zoom": onZoom?()
+        default: break
+        }
+    }
+
+    /// Installed in the page: a press on empty toolbar space starts a window
+    /// drag, and a double-click zooms the window.
+    static let installScript = """
+    (function () {
+      if (window.__qstudioDrag) return;
+      window.__qstudioDrag = true;
+
+      function post(action) {
+        try { window.webkit.messageHandlers.qstudio.postMessage({ action: action }); } catch (e) {}
+      }
+
+      function inToolbar(el) {
+        return !!(el && el.closest && el.closest('.toolbar'));
+      }
+
+      function onControl(el) {
+        return !!(el && el.closest &&
+          el.closest('button, input, textarea, select, a, label, [role="button"], [contenteditable="true"]'));
+      }
+
+      // A press on the toolbar's own background starts a window drag. Buttons
+      // and fields keep their normal behaviour.
+      document.addEventListener('mousedown', function (e) {
+        if (e.button !== 0 || e.detail >= 2) return;
+        if (!inToolbar(e.target) || onControl(e.target)) return;
+        e.preventDefault();
+        post('drag');
+      }, true);
+
+      document.addEventListener('dblclick', function (e) {
+        if (e.button !== 0) return;
+        if (!inToolbar(e.target) || onControl(e.target)) return;
+        e.preventDefault();
+        post('zoom');
+      }, true);
+
+      // The page draws its own traffic lights in a browser; the app has real
+      // ones in the titlebar, so hide them and keep the toolbar tidy.
+      var style = document.createElement('style');
+      style.textContent =
+        '.toolbar { padding-left: 12px !important; }' +
+        '.toolbar .traffic { display: none !important; }' +
+        '.toolbar { cursor: default; }';
+      document.head.appendChild(style);
+    })();
+    """
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate {
     private var window: NSWindow!
     private var webView: WKWebView!
     private var server: LocalServer!
     private var baseURL: URL?
+    private var drag: WindowDrag?
+    private let bridge = PageBridge()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         buildMenu()
@@ -31,6 +140,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         config.websiteDataStore = .default()
         config.preferences.setValue(true, forKey: "developerExtrasEnabled")
 
+        let controller = WKUserContentController()
+        controller.add(bridge, name: PageBridge.name)
+        controller.addUserScript(WKUserScript(
+            source: PageBridge.installScript,
+            injectionTime: .atDocumentEnd,
+            forMainFrameOnly: true
+        ))
+        config.userContentController = controller
+
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = self
         webView.uiDelegate = self
@@ -40,22 +158,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1280, height: 820),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
         window.title = "q Studio"
-        window.titlebarAppearsTransparent = true
-        window.titleVisibility = .hidden
+        window.titleVisibility = .visible
+        window.toolbarStyle = .unifiedCompact
+        window.isMovableByWindowBackground = true
         window.minSize = NSSize(width: 900, height: 600)
         window.contentView = webView
-        window.center()
+        // Center on the screen the window will actually open on, and keep the
+        // whole frame on screen so the traffic lights are never off the edge.
+        if let screen = NSScreen.main {
+            let visible = screen.visibleFrame
+            let size = window.frame.size
+            let origin = NSPoint(x: visible.midX - size.width / 2,
+                                 y: visible.midY - size.height / 2)
+            window.setFrameOrigin(origin)
+        } else {
+            window.center()
+        }
         window.makeKeyAndOrderFront(nil)
         window.setFrameAutosaveName("qstudio.main")
+        if let screen = window.screen ?? NSScreen.main {
+            window.setFrame(window.constrainFrameRect(window.frame, to: screen), display: false)
+        }
         self.window = window
+
+        let drag = WindowDrag(window: window)
+        self.drag = drag
+        bridge.onDrag = { [weak drag] in drag?.begin() }
+        bridge.onZoom = { [weak window] in window?.performZoom(nil) }
+
+        // A double-click on the toolbar background behaves like a titlebar
+        // double-click, which the user may have set to zoom or minimize.
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(windowDidResignKey),
+            name: NSWindow.didResignKeyNotification,
+            object: window
+        )
 
         webView.load(URLRequest(url: url))
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    @objc private func windowDidResignKey() {
+        drag?.end()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
