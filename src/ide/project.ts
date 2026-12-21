@@ -85,6 +85,50 @@ sum 1 2 3 4
 2*3+4
 `,
   },
+  {
+    path: "pv/graph.q",
+    content: `/ pv graph engine: lead-lag flow network
+
+flow:([] src:\`AAPL\`AAPL\`MSFT\`NVDA\`ACC1\`ACC2\`ACC3;
+         dst:\`MSFT\`GOOG\`NVDA\`AMD\`ACC2\`ACC3\`ACC1;
+         cost:0.2 1.5 0.3 0.4 0.1 0.1 0.1)
+
+graphDegree flow
+graphDijkstra[flow; \`AAPL]
+egoGraph[flow; \`AAPL; 2]
+connectedComponents flow
+`,
+  },
+  {
+    path: "pv/datalog.q",
+    content: `/ pv Datalog: recursive reachability over an EAV fact store
+
+dlClear[]
+db:datoms[]
+db:assertFact[db; 203; \`parent; 201]
+db:assertFact[db; 204; \`parent; 203]
+
+dlRule "ancestor(?x, ?y) :- eav(?x, :parent, ?y)"
+dlRule "ancestor(?x, ?z) :- eav(?x, :parent, ?y), ancestor(?y, ?z)"
+
+dlQuery[db; "find ?x, ?y where ancestor(?x, ?y)"]
+`,
+  },
+  {
+    path: "pv/stream.q",
+    content: `/ pv streaming: reactive state engine over a tick stream
+
+@[dropStreamEngine; \`hft; {::}]
+qt:streamTable([] sym:0#\`; ts:0#0Np; bid:0#0f; ask:0#0f)
+sig:streamTable([] sym:0#\`; mid:0#0f; spr:0#0f)
+
+createReactiveStateEngine[\`name\`input\`keyColumn\`metrics\`output!
+  (\`hft; \`qt; \`sym; "0.5*(bid+ask) as mid, ask-bid as spr"; \`sig)]
+
+insert[\`qt; ([] sym:enlist \`AAPL; ts:enlist 2026.12.21D09:30:00.000000000; bid:enlist 100f; ask:enlist 102f)]
+sig
+`,
+  },
 ];
 
 const KEY = "q-studio-project-v1";

@@ -1,6 +1,13 @@
 # q Studio
 
-An Xcode-style IDE for kdb+/q. Edit scripts, run them against a built-in q runtime, and inspect tables from a sample equity feed.
+An Xcode-style IDE for kdb+/q, built for [pv](https://github.com/thinpo/pv2) — the self-contained
+columnar analytics language and streaming engine.
+
+q Studio runs in two modes:
+
+- **Built-in runtime** — a q subset implemented in the app, so the IDE works with no install.
+- **Live pv** — connects to a real `pv` process through a small HTTP bridge, so scripts run against
+  the actual engine: its tables, primitives, streaming engines, Datalog and graph database.
 
 ## Run
 
@@ -14,9 +21,37 @@ npm run dev
 - **⌘R** runs the current file
 - **⌘↩** runs the selection, or the current line
 - The **q)** prompt evaluates expressions in the process
-- Workspace inspector shows variables and tables
+- Every statement in a script reports its own result, not just the last one
 
-The process loads sample `trade` and `quote` tables. The runtime is a q subset implemented in the app, so the IDE works without a local kdb+ install.
+## Connecting pv
+
+Start the bridge inside a `pv` process:
+
+```bash
+PV_BRIDGE_PORT=7700 pv -q bridge/bridge.q
+```
+
+Then click **Connect pv** in the toolbar. The IDE probes `/health`, and once connected the
+subtitle reads "pv · live process".
+
+The bridge serves `GET /health`, `GET /vars`, `POST /eval` and `POST /value` on loopback.
+Assignments are staged through a file and loaded, because `pv` only keeps top-level assignments;
+everything else is evaluated once, since calls like `createReactiveStateEngine` are not idempotent.
+CORS echoes the caller's origin, since `pv` drops a literal `*` header value.
+
+## pv engines
+
+The inspector has tabs that drive pv directly:
+
+| Tab | What it does |
+| --- | --- |
+| **Vars** | Every variable in the live process, with its type and value |
+| **Graph** | `graphDegree`, `graphDijkstra`, `egoGraph`, `connectedComponents`, `triangleCount`, `graphBfs` over an edge table |
+| **Datalog** | Rule templates (`dlRule`) and queries (`dlQuery`) over an EAV fact store, with optional joins to live tables |
+| **Stream** | Reactive state engine and PIT as-of join samples, run in the live process |
+
+Sample scripts live in the `pv/` folder of the project navigator: `pv/graph.q`, `pv/datalog.q`
+and `pv/stream.q`.
 
 ## Scripts
 

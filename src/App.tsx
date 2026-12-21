@@ -1,8 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Editor, { type OnMount } from "@monaco-editor/react";
 import type { editor } from "monaco-editor";
 import { formatQ, typeName } from "./q/format";
 import { QSession } from "./q/session";
+import { LiveSession } from "./q/live";
+import { health, bridgeUrl, setBridgeUrl } from "./q/bridge";
+import { DatalogPanel, GraphPanel, StreamPanel } from "./ide/panels";
 import type { QVal } from "./q/types";
 import {
   SAMPLE_PROJECT,
@@ -17,7 +20,7 @@ import "./App.css";
 
 type Nav = "project" | "search" | "issues" | "help";
 type DebugTab = "console" | "results" | "issues";
-type InspTab = "file" | "workspace";
+type InspTab = "file" | "workspace" | "graph" | "datalog" | "stream";
 
 function folderOf(path: string): string {
   const i = path.lastIndexOf("/");
@@ -61,6 +64,7 @@ function ResultView({ value }: { value: QVal | null }) {
 
 export default function App() {
   const [session] = useState(() => new QSession());
+  const [live] = useState(() => new LiveSession());
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null);
   const [files, setFiles] = useState<ProjectFile[]>(() => loadProject());
   const [active, setActive] = useState("queries/session.q");
@@ -83,6 +87,11 @@ export default function App() {
   const [last, setLast] = useState(() => session.last);
   const [globals, setGlobals] = useState(() => session.globals());
   const [cursor, setCursor] = useState({ line: 1, col: 1 });
+  const [connected, setConnected] = useState(false);
+  const [liveResults, setLiveResults] = useState<{ source: string; line: number; text: string }[]>([]);
+  const [liveVars, setLiveVars] = useState<{ name: string; type: string; text: string }[]>([]);
+  const [showConnect, setShowConnect] = useState(false);
+  const [urlDraft, setUrlDraft] = useState(() => bridgeUrl());
   const consoleEnd = useRef<HTMLDivElement>(null);
 
   const file = files.find((f) => f.path === active) ?? files[0];
@@ -94,6 +103,25 @@ export default function App() {
   useEffect(() => {
     consoleEnd.current?.scrollIntoView({ block: "end" });
   }, [lines, debugTab]);
+
+  const probe = useCallback(async () => {
+    try {
+      const h = await health();
+      setConnected(h.ok);
+      if (h.ok) {
+        await live.refreshVars();
+        setLiveVars([...live.vars]);
+      }
+      return h.ok;
+    } catch {
+      setConnected(false);
+      return false;
+    }
+  }, [live]);
+
+  useEffect(() => {
+    void probe();
+  }, [probe]);
 
   const tree = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -127,6 +155,13 @@ export default function App() {
     setGlobals(session.globals());
   }
 
+  function syncLive() {
+    setLines([...live.lines]);
+    setIssues([...live.issues]);
+    setLiveResults(live.results.map((r) => ({ source: r.source, line: r.line, text: r.text })));
+    setLiveVars([...live.vars]);
+  }
+
   function openFile(path: string) {
     setActive(path);
     setOpenTabs((tabs) => (tabs.includes(path) ? tabs : [...tabs, path]));
@@ -139,7 +174,21 @@ export default function App() {
   function runSource(label: string, src: string) {
     setRunning(true);
     setStatus(`Running ${label}…`);
-    window.setTimeout(() => {
+    window.setTimeout(async () => {
+      if (connected) {
+        const result = await live.runFile(label, src);
+        setRunning(false);
+        setShowDebug(true);
+        if (result.issues.length) {
+          setDebugTab("issues");
+          setStatus(`Failed  ${label}`);
+        } else {
+          setDebugTab("results");
+          setStatus(`Finished  ${label}`);
+        }
+        syncLive();
+        return;
+      }
       const result = session.runFile(label, src);
       setRunning(false);
       setShowDebug(true);
@@ -172,22 +221,50 @@ export default function App() {
     runSource(`${file.path} selection`, model.getValueInRange(sel));
   }
 
-  function submitConsole() {
+  async function submitConsole() {
     const text = consoleInput;
-    session.evalLine(text);
+    if (connected) {
+      await live.evalLine(text);
+      syncLive();
+      setDebugTab("console");
+    } else {
+      session.evalLine(text);
+      setDebugTab(session.last?.k === "table" ? "results" : "console");
+      syncSession();
+    }
     if (text.trim()) setHistory((h) => [...h, text]);
     setConsoleInput("");
     setHistIdx(-1);
-    setDebugTab(session.last?.k === "table" ? "results" : "console");
     setStatus("Ready");
-    syncSession();
   }
 
   function resetProcess() {
-    session.reset();
-    setStatus("Process reset");
+    if (connected) {
+      live.reset();
+      syncLive();
+      setStatus("Live console cleared");
+    } else {
+      session.reset();
+      syncSession();
+      setStatus("Process reset");
+    }
     setDebugTab("console");
-    syncSession();
+  }
+
+  async function connect() {
+    setBridgeUrl(urlDraft);
+    const ok = await probe();
+    setStatus(ok ? "Connected to pv" : "No pv bridge at that address");
+    setShowConnect(false);
+    if (ok) {
+      live.boot();
+      syncLive();
+    }
+  }
+
+  function disconnect() {
+    setConnected(false);
+    setStatus("Using the built-in q runtime");
   }
 
   function newFile() {
@@ -250,13 +327,23 @@ export default function App() {
         <button className="icon-btn" title="Run (⌘R)" onClick={runActive} disabled={running}>
           <span className="play" />
         </button>
-        <button className="icon-btn stop" title="Reset process" onClick={resetProcess}>
+        <button className="icon-btn stop" title="Reset console" onClick={resetProcess}>
           <span className="stop-sq" />
         </button>
         <div className="scheme">
           <div className="scheme-title">q Studio</div>
-          <div className="scheme-sub">{running ? "Running" : "q process  ·  sample feed"}</div>
+          <div className="scheme-sub">
+            {connected ? "pv  ·  live process" : "q process  ·  built-in runtime"}
+          </div>
         </div>
+        <button
+          className={connected ? "conn on" : "conn"}
+          onClick={() => setShowConnect((v) => !v)}
+          title="Connect to a pv bridge"
+        >
+          <span className={connected ? "dot-on" : "dot-off"} />
+          {connected ? `pv ${new URL(bridgeUrl()).port}` : "Connect pv"}
+        </button>
         <div className="activity">{status}</div>
         <div className="toolbar-right">
           <button className={showNav ? "seg on" : "seg"} onClick={() => setShowNav((v) => !v)} title="Navigator">
@@ -270,6 +357,26 @@ export default function App() {
           </button>
         </div>
       </header>
+
+      {showConnect && (
+        <div className="connect-bar">
+          <label htmlFor="bridge-url">pv bridge</label>
+          <input
+            id="bridge-url"
+            value={urlDraft}
+            onChange={(e) => setUrlDraft(e.target.value)}
+            placeholder="http://127.0.0.1:7700"
+            spellCheck={false}
+          />
+          <button onClick={connect}>Connect</button>
+          {connected && (
+            <button className="ghost" onClick={disconnect}>
+              Use built-in runtime
+            </button>
+          )}
+          <span className="hint">PV_BRIDGE_PORT=7700 pv -q bridge/bridge.q</span>
+        </div>
+      )}
 
       <div className="body">
         {showNav && (
@@ -350,9 +457,10 @@ export default function App() {
               <div className="help">
                 <p>⌘R runs the current file. ⌘↩ runs the selection or current line.</p>
                 <p>q evaluates right to left. <code>2*3+4</code> is 14.</p>
-                <p>Try <code>select vwap:size wavg price by sym from trade</code></p>
-                <p><code>\v</code> lists variables. <code>tables[]</code> lists tables.</p>
-                <p>The runtime is a q subset built into the IDE. It is sample data, not a live kdb+ process.</p>
+                <p>Connect a real pv process to run against your tables and primitives.</p>
+                <p>The Graph, Datalog and Stream tabs drive pv's engines directly.</p>
+                <p><code>select vwap:size wavg price by sym from trade</code></p>
+                <p>Without a connection the IDE runs its built-in q subset on sample data.</p>
               </div>
             )}
           </aside>
@@ -417,7 +525,9 @@ export default function App() {
                     {id}
                   </button>
                 ))}
-                <span className="debug-hint">q) prompt · sample market data</span>
+                <span className="debug-hint">
+                  {connected ? "q) prompt · live pv" : "q) prompt · built-in runtime"}
+                </span>
               </div>
               {debugTab === "console" && (
                 <div className="console">
@@ -433,7 +543,7 @@ export default function App() {
                     className="prompt"
                     onSubmit={(e) => {
                       e.preventDefault();
-                      submitConsole();
+                      void submitConsole();
                     }}
                   >
                     <span>q)</span>
@@ -467,7 +577,29 @@ export default function App() {
                   </form>
                 </div>
               )}
-              {debugTab === "results" && <ResultView value={last} />}
+              {debugTab === "results" && (
+                <>
+                  {connected ? (
+                    liveResults.length ? (
+                      <div className="result-list">
+                        {liveResults.map((r, i) => (
+                          <details key={i} open={i === liveResults.length - 1}>
+                            <summary>
+                              <span className="result-src">{r.source}</span>
+                              <em>line {r.line}</em>
+                            </summary>
+                            <pre className="plain-result">{r.text}</pre>
+                          </details>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="empty">Run a query to see a result.</div>
+                    )
+                  ) : (
+                    <ResultView value={last} />
+                  )}
+                </>
+              )}
               {debugTab === "issues" && (
                 <div className="issue-list">
                   {issues.length === 0 && <div className="empty">No issues</div>}
@@ -484,13 +616,20 @@ export default function App() {
 
         {showInsp && (
           <aside className="insp">
-            <div className="nav-tabs">
-              <button className={inspTab === "file" ? "nav-tab on" : "nav-tab"} onClick={() => setInspTab("file")}>
-                File
-              </button>
-              <button className={inspTab === "workspace" ? "nav-tab on" : "nav-tab"} onClick={() => setInspTab("workspace")}>
-                Workspace
-              </button>
+            <div className="nav-tabs insp-tabs">
+              {(
+                [
+                  ["file", "File"],
+                  ["workspace", "Vars"],
+                  ["graph", "Graph"],
+                  ["datalog", "Datalog"],
+                  ["stream", "Stream"],
+                ] as const
+              ).map(([id, label]) => (
+                <button key={id} className={inspTab === id ? "nav-tab on" : "nav-tab"} onClick={() => setInspTab(id)}>
+                  {label}
+                </button>
+              ))}
             </div>
             {inspTab === "file" && file && (
               <div className="insp-body">
@@ -506,17 +645,50 @@ export default function App() {
             )}
             {inspTab === "workspace" && (
               <div className="vars">
-                {globals.map((g) => (
-                  <details key={g.name} open={g.value.k === "table"}>
-                    <summary>
-                      <span>{g.name}</span>
-                      <em>{typeName(g.value)}</em>
-                    </summary>
-                    <pre>{g.value.k === "table" ? `${g.value.data[0]?.length ?? 0} rows\n${g.value.cols.join(", ")}` : formatQ(g.value)}</pre>
-                  </details>
-                ))}
+                {connected
+                  ? liveVars.map((v) => (
+                      <details key={v.name}>
+                        <summary>
+                          <span>{v.name}</span>
+                          <em>type {v.type}</em>
+                        </summary>
+                        <pre>{v.text}</pre>
+                      </details>
+                    ))
+                  : globals.map((g) => (
+                      <details key={g.name} open={g.value.k === "table"}>
+                        <summary>
+                          <span>{g.name}</span>
+                          <em>{typeName(g.value)}</em>
+                        </summary>
+                        <pre>
+                          {g.value.k === "table"
+                            ? `${g.value.data[0]?.length ?? 0} rows\n${g.value.cols.join(", ")}`
+                            : formatQ(g.value)}
+                        </pre>
+                      </details>
+                    ))}
+                {connected && liveVars.length === 0 && <div className="empty">No variables yet</div>}
               </div>
             )}
+            {inspTab === "graph" &&
+              (connected ? (
+                <GraphPanel tables={liveVars.filter((v) => v.type === "98").map((v) => v.name)} />
+              ) : (
+                <div className="empty">Connect a pv process to use graph queries.</div>
+              ))}
+            {inspTab === "datalog" &&
+              (connected ? (
+                <DatalogPanel tables={liveVars.filter((v) => v.type === "98").map((v) => v.name)} />
+              ) : (
+                <div className="empty">Connect a pv process to use Datalog.</div>
+              ))}
+            {inspTab === "stream" &&
+              (connected ? (
+                <StreamPanel onRun={runSource} />
+              ) : (
+                <div className="empty">Connect a pv process to run streaming engines.</div>
+              ))}
           </aside>
         )}
       </div>
@@ -526,8 +698,8 @@ export default function App() {
         <span>
           Ln {cursor.line}, Col {cursor.col}
         </span>
-        <span>q subset</span>
-        <span>sample feed</span>
+        <span>{connected ? "pv live" : "q subset"}</span>
+        <span>{connected ? `bridge ${bridgeUrl()}` : "sample feed"}</span>
       </footer>
     </div>
   );
