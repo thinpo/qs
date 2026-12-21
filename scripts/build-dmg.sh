@@ -11,7 +11,13 @@ cd "$(dirname "$0")/.."
 ROOT="$PWD"
 APP_NAME="q Studio"
 BUNDLE_ID="com.thinpo.qstudio"
-VERSION="0.1.0"
+# A tag like v1.2.3 sets the version; otherwise the package.json version is used.
+if [ -z "${VERSION:-}" ] && [ -n "${GITHUB_REF_NAME:-}" ] && [[ "$GITHUB_REF_NAME" == v* ]]; then
+  VERSION="${GITHUB_REF_NAME#v}"
+fi
+if [ -z "${VERSION:-}" ]; then
+  VERSION="$(node -p "require('./package.json').version")"
+fi
 BUILD_DIR="$ROOT/build"
 APP="$BUILD_DIR/$APP_NAME.app"
 DMG="$BUILD_DIR/q-studio-$VERSION.dmg"

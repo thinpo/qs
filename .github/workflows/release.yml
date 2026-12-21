@@ -1,0 +1,84 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to release, for example v0.1.0"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+
+  dmg:
+    needs: test
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Build DMG
+        run: ./scripts/build-dmg.sh
+      - name: Read version
+        id: version
+        run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+      - name: Checksum
+        run: |
+          cd build
+          shasum -a 256 q-studio-*.dmg > q-studio.dmg.sha256
+          cat q-studio.dmg.sha256
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: q-studio-dmg
+          path: |
+            build/q-studio-*.dmg
+            build/q-studio.dmg.sha256
+          if-no-files-found: error
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          name: q Studio ${{ steps.version.outputs.version }}
+          draft: false
+          generate_release_notes: true
+          body: |
+            q Studio is an Xcode-style IDE for kdb+/q, built for pv.
+
+            ### Install
+            1. Download the DMG below.
+            2. Open it and drag **q Studio** into Applications.
+            3. The build is ad-hoc signed, so the first launch needs right-click -> Open,
+               or run `xattr -dr com.apple.quarantine "/Applications/q Studio.app"`.
+
+            Requires macOS 13 or later on Apple silicon.
+
+            ### Connect a pv process
+            ```sh
+            PV_BRIDGE_PORT=7700 pv -q bridge/bridge.q
+            ```
+            Then click **Connect pv** in the toolbar. Without a connection the IDE runs
+            its built-in q subset on sample data.
+          files: |
+            build/q-studio-*.dmg
+            build/q-studio.dmg.sha256
