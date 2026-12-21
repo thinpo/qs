@@ -76,5 +76,10 @@ open "build/q Studio.app"
 The DMG is ad-hoc signed. A build you download on another Mac needs right-click → Open the first
 time, or `xattr -dr com.apple.quarantine "/Applications/q Studio.app"`.
 
+The window moves three ways: drag the macOS titlebar, drag any empty part of the app's own toolbar,
+or double-click the toolbar background to zoom. The toolbar drag is handled by a small message
+bridge in `desktop/Sources/main.swift`, because the page covers the whole content view and would
+otherwise swallow presses that AppKit needs for window dragging.
+
 The native shell lives in `desktop/`; `scripts/build-dmg.sh` compiles it, embeds `dist/` under
 `Contents/Resources/web`, and packs the DMG with an Applications shortcut.
