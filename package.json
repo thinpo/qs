@@ -8,7 +8,8 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "preview": "vite preview",
-    "test": "vitest run"
+    "test": "vitest run",
+    "dmg": "./scripts/build-dmg.sh"
   },
   "dependencies": {
     "@monaco-editor/react": "^4.7.0",

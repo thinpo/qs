@@ -59,3 +59,22 @@ and `pv/stream.q`.
 npm test
 npm run build
 ```
+
+## macOS app
+
+`npm run dmg` builds `q Studio.app` and a distributable `build/q-studio-<version>.dmg`.
+
+The app is a small native AppKit shell around the same web UI. It serves the built bundle from a
+loopback HTTP server and shows it in a `WKWebView`, so the page has a real `http://127.0.0.1` origin
+and the pv bridge's CORS works as it does in a browser.
+
+```bash
+npm run dmg
+open "build/q Studio.app"
+```
+
+The DMG is ad-hoc signed. A build you download on another Mac needs right-click → Open the first
+time, or `xattr -dr com.apple.quarantine "/Applications/q Studio.app"`.
+
+The native shell lives in `desktop/`; `scripts/build-dmg.sh` compiles it, embeds `dist/` under
+`Contents/Resources/web`, and packs the DMG with an Applications shortcut.
